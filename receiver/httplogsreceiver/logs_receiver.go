@@ -153,15 +153,17 @@ func (c *logsConsumer) consumeDecodedLogs(
 			}
 			// Some decoders deliver the last partial batch together with
 			// io.EOF, so it must still be forwarded.
-			if logs.LogRecordCount() > 0 {
-				if statusCode, ferr := c.forwardTrackedLogs(ctx, decoder.Offset(), logs, session, commonAttributes); ferr != nil {
+			records := logs.LogRecordCount()
+			if records > 0 {
+				if statusCode, ferr := c.forwardTrackedLogs(ctx, decoder.Offset(), logs, records, session, commonAttributes); ferr != nil {
 					return statusCode, ferr
 				}
 			}
 			break
 		}
-		if logs.LogRecordCount() > 0 {
-			if statusCode, ferr := c.forwardTrackedLogs(ctx, decoder.Offset(), logs, session, commonAttributes); ferr != nil {
+		records := logs.LogRecordCount()
+		if records > 0 {
+			if statusCode, ferr := c.forwardTrackedLogs(ctx, decoder.Offset(), logs, records, session, commonAttributes); ferr != nil {
 				return statusCode, ferr
 			}
 		}
@@ -200,10 +202,11 @@ func (c *logsConsumer) consumeWholeBody(
 		c.recordUnparseable()
 		return http.StatusBadRequest, err
 	}
-	c.recordLinesRead(session, logs.LogRecordCount())
+	records := logs.LogRecordCount()
+	c.recordLinesRead(session, records)
 	var checkpoint int64
 	if session != nil {
-		stampFrom, cp, stampable := session.prepareWholeBody(logs.LogRecordCount())
+		stampFrom, cp, stampable := session.prepareWholeBody(records)
 		if stampable {
 			stampFileLine(logs, stampFrom)
 		} else {
@@ -211,7 +214,7 @@ func (c *logsConsumer) consumeWholeBody(
 		}
 		checkpoint = cp
 	}
-	if statusCode, err := c.forwardLogs(ctx, logs, commonAttributes); err != nil {
+	if statusCode, err := c.forwardLogs(ctx, logs, records, commonAttributes); err != nil {
 		return statusCode, err
 	}
 	if session != nil {
@@ -232,12 +235,13 @@ func (c *logsConsumer) forwardTrackedLogs(
 	ctx context.Context,
 	decoderOffset int64,
 	logs plog.Logs,
+	records int,
 	session *fileSession,
 	commonAttributes map[string]string,
 ) (int, error) {
 	var checkpoint int64
 	if session != nil {
-		stampFrom, cp, stampable := session.markBatch(decoderOffset, logs.LogRecordCount())
+		stampFrom, cp, stampable := session.markBatch(decoderOffset, records)
 		if stampable {
 			stampFileLine(logs, stampFrom)
 		} else {
@@ -245,8 +249,8 @@ func (c *logsConsumer) forwardTrackedLogs(
 		}
 		checkpoint = cp
 	}
-	c.recordLinesRead(session, logs.LogRecordCount())
-	if statusCode, err := c.forwardLogs(ctx, logs, commonAttributes); err != nil {
+	c.recordLinesRead(session, records)
+	if statusCode, err := c.forwardLogs(ctx, logs, records, commonAttributes); err != nil {
 		return statusCode, err
 	}
 	if session != nil {
@@ -261,20 +265,24 @@ func (c *logsConsumer) forwardTrackedLogs(
 func (c *logsConsumer) forwardLogs(
 	ctx context.Context,
 	logs plog.Logs,
+	recordCount int,
 	commonAttributes map[string]string,
 ) (int, error) {
 	var newest pcommon.Timestamp
 	for i := 0; i < logs.ResourceLogs().Len(); i++ {
 		rm := logs.ResourceLogs().At(i)
 		for j := 0; j < rm.ScopeLogs().Len(); j++ {
-			scopeLogs := rm.ScopeLogs().At(j)
-			for k := 0; k < scopeLogs.LogRecords().Len(); k++ {
-				timestamp := scopeLogs.LogRecords().At(k).Timestamp()
-				if timestamp > newest {
-					newest = timestamp
-				}
+			logRecords := rm.ScopeLogs().At(j).LogRecords()
+			if logRecords.Len() == 0 {
+				continue
+			}
+
+			timestamp := logRecords.At(logRecords.Len() - 1).Timestamp()
+			if timestamp > newest {
+				newest = timestamp
 			}
 		}
+
 		if commonAttributes != nil {
 			for k, v := range commonAttributes {
 				if _, found := rm.Resource().Attributes().Get(k); !found {
@@ -283,7 +291,7 @@ func (c *logsConsumer) forwardLogs(
 			}
 		}
 	}
-	records := int64(logs.LogRecordCount())
+	records := int64(recordCount)
 	if err := c.consumer.ConsumeLogs(ctx, logs); err != nil {
 		if consumererror.IsPermanent(err) {
 			c.recordExport(records, "failed")
