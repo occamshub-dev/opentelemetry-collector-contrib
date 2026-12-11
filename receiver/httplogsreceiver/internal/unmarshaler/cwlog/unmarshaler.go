@@ -54,6 +54,14 @@ func NewUnmarshaler(logger *zap.Logger, buildInfo component.BuildInfo) *Unmarsha
 // into a plog.Logs, grouping logs by owner (account ID), log group, and
 // log stream. Logs are assumed to be gzip-compressed as specified at
 func (u *Unmarshaler) UnmarshalLogs(compressedRecord []byte) (plog.Logs, error) {
+	logs, _, err := u.UnmarshalLogsWithSize(compressedRecord)
+	return logs, err
+}
+
+// UnmarshalLogsWithSize is like UnmarshalLogs but also returns the
+// uncompressed size of the record, so callers can report the raw payload
+// size without decompressing it a second time.
+func (u *Unmarshaler) UnmarshalLogsWithSize(compressedRecord []byte) (plog.Logs, int64, error) {
 	var err error
 	r, ok := u.gzipPool.Get().(*gzip.Reader)
 	if !ok {
@@ -62,20 +70,21 @@ func (u *Unmarshaler) UnmarshalLogs(compressedRecord []byte) (plog.Logs, error) 
 		err = r.Reset(bytes.NewReader(compressedRecord))
 	}
 	if err != nil {
-		return plog.Logs{}, fmt.Errorf("failed to decompress record: %w", err)
+		return plog.Logs{}, 0, fmt.Errorf("failed to decompress record: %w", err)
 	}
 	defer u.gzipPool.Put(r)
 
 	data, err := io.ReadAll(r)
+	size := int64(len(data))
 	if err != nil {
 		u.logger.Error("Error reading log data", zap.Error(err))
-		return plog.Logs{}, fmt.Errorf("error reading log data: %w", err)
+		return plog.Logs{}, size, fmt.Errorf("error reading log data: %w", err)
 	}
 
 	cwLog, control, err := parseLog(data)
 	if err != nil {
 		u.logger.Error("Error unmarshalling log message", zap.Error(err))
-		return plog.Logs{}, fmt.Errorf("%w: %w", errInvalidRecords, err)
+		return plog.Logs{}, size, fmt.Errorf("%w: %w", errInvalidRecords, err)
 	}
 
 	if control {
@@ -86,7 +95,7 @@ func (u *Unmarshaler) UnmarshalLogs(compressedRecord []byte) (plog.Logs, error) 
 				zap.String("message", event.Message),
 			)
 		}
-		return plog.NewLogs(), nil
+		return plog.NewLogs(), size, nil
 	}
 
 	logs := plog.NewLogs()
@@ -113,7 +122,7 @@ func (u *Unmarshaler) UnmarshalLogs(compressedRecord []byte) (plog.Logs, error) 
 		logRecord.Body().SetStr(event.Message)
 	}
 
-	return logs, nil
+	return logs, size, nil
 }
 
 func parseLog(data []byte) (log cWLog, control bool, _ error) {

@@ -37,6 +37,8 @@ const (
 	headerContentLength        = "Content-Length"
 	headerContentEncoding      = "Content-Encoding"
 	headerRetryAfter           = "Retry-After"
+	signalTypeLog              = "log"
+	signalTypeMetric           = "metric"
 )
 
 var (
@@ -63,6 +65,10 @@ type telemetryAwareConsumer interface {
 
 type requestOutcome struct {
 	duplicate bool
+	// ingestedBytes is the uncompressed payload size reported by the
+	// consumer (-1 when it could not be determined and the receiver's
+	// body counter should be used instead).
+	ingestedBytes int64
 }
 
 type requestOutcomeContextKey struct{}
@@ -109,6 +115,8 @@ type httpLogsReceiver struct {
 	active atomic.Int64
 	// telemetry records the receiver's own metrics.
 	telemetry *metadata.TelemetryBuilder
+	// signalType identifies the signal handled by this receiver instance.
+	signalType string
 }
 
 // The httpLogsResponse is the expected body for the response back to
@@ -190,7 +198,7 @@ func (fmr *httpLogsReceiver) Shutdown(ctx context.Context) error {
 // which is responsible for unmarshalling the records and sending them to the next consumer.
 func (fmr *httpLogsReceiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	outcome := &requestOutcome{}
+	outcome := &requestOutcome{ingestedBytes: -1}
 	ctx = context.WithValue(ctx, requestOutcomeContextKey{}, outcome)
 
 	requestID := r.Header.Get(headerHttpRequestID)
@@ -251,7 +259,15 @@ func (fmr *httpLogsReceiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		defer closer.Close()
 	}
 
-	statusCode, err := fmr.consumer.Consume(ctx, body, commonAttributes)
+	// Count the uncompressed bytes handed to the consumer so the ingestion
+	// size metric reflects the raw payload, not the on-the-wire encoding.
+	sizeCounter := &bodySizeCounter{r: body}
+	statusCode, err := fmr.consumer.Consume(ctx, sizeCounter, commonAttributes)
+	size := sizeCounter.n
+	if outcome.ingestedBytes >= 0 {
+		size = outcome.ingestedBytes
+	}
+	fmr.recordIngestedBytes(size, commonAttributes)
 	if err != nil {
 		fmr.settings.Logger.Error(
 			"Unable to consume records",
@@ -278,16 +294,17 @@ func (fmr *httpLogsReceiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // newHttpLogsReceiver builds the shared HTTP receiver around a signal
 // consumer, wiring the concurrency limiter and telemetry from the config.
-func newHttpLogsReceiver(set receiver.Settings, config *Config, consumer httpLogsConsumer) (*httpLogsReceiver, error) {
+func newHttpLogsReceiver(set receiver.Settings, config *Config, consumer httpLogsConsumer, signalType string) (*httpLogsReceiver, error) {
 	telemetry, err := metadata.NewTelemetryBuilder(set.TelemetrySettings)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create receiver telemetry: %w", err)
 	}
 	r := &httpLogsReceiver{
-		settings:  set,
-		config:    config,
-		consumer:  consumer,
-		telemetry: telemetry,
+		settings:   set,
+		config:     config,
+		consumer:   consumer,
+		telemetry:  telemetry,
+		signalType: signalType,
 	}
 	if telemetryConsumer, ok := consumer.(telemetryAwareConsumer); ok {
 		telemetryConsumer.setTelemetry(telemetry)
@@ -367,6 +384,41 @@ func (fmr *httpLogsReceiver) countRejected() {
 	fmr.telemetry.HttplogsReceiverConcurrencyRequestsRejectedTotal.Add(context.Background(), 1, metric.WithAttributes(
 		attribute.String("strategy", concurrencyStrategyFastFail),
 	))
+}
+
+// bodySizeCounter wraps a request body reader and counts the uncompressed
+// bytes read from it.
+type bodySizeCounter struct {
+	r io.Reader
+	n int64
+}
+
+func (c *bodySizeCounter) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
+}
+
+// recordIngestedBytes records the uncompressed size of a consumed request
+// body, annotated with the configured request common attributes.
+func (fmr *httpLogsReceiver) recordIngestedBytes(size int64, commonAttributes map[string]string) {
+	if fmr.telemetry == nil {
+		return
+	}
+	metricAttributeNames := []string(nil)
+	if fmr.config != nil {
+		metricAttributeNames = fmr.config.IngestionMetricAttributes
+	}
+	attrs := make([]attribute.KeyValue, 0, len(metricAttributeNames)+1)
+	for _, name := range metricAttributeNames {
+		if value, ok := commonAttributes[name]; ok {
+			attrs = append(attrs, attribute.String(name, value))
+		}
+	}
+	// Keep the signal type receiver-controlled even if a request includes a
+	// common attribute with the reserved "type" key.
+	attrs = append(attrs, attribute.String("type", fmr.signalType))
+	fmr.telemetry.HttplogsReceiverIngestedBytes.Add(context.Background(), size, metric.WithAttributes(attrs...))
 }
 
 func (fmr *httpLogsReceiver) recordRequest(state, reason string) {

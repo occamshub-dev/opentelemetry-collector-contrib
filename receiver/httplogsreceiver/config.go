@@ -40,6 +40,9 @@ var (
 	errEntryTTLNegative              = errors.New("file_tracking.entry_ttl must not be negative")
 	errMaxTrackedFilesNegative       = errors.New("file_tracking.max_tracked_files must not be negative")
 	errMaxConcurrentRequestsNegative = errors.New("max_concurrent_requests must not be negative")
+	errEmptyIngestionMetricAttribute = errors.New("ingestion_metric_attributes must not contain empty attribute names")
+	errDuplicateIngestionMetricAttr  = errors.New("ingestion_metric_attributes must not contain duplicates")
+	errReservedIngestionMetricAttr   = errors.New(`ingestion_metric_attributes must not contain the reserved "type" attribute`)
 	errConcurrencyStrategy           = fmt.Errorf("concurrency_strategy must be %q or %q", concurrencyStrategyBlock, concurrencyStrategyFastFail)
 )
 
@@ -81,6 +84,10 @@ type Config struct {
 	//
 	// Defaults to [none, gzip, zstd, zlib, deflate].
 	CompressionAlgorithms []configcompression.Type `mapstructure:"compression_algorithms"`
+	// IngestionMetricAttributes is the allow-list of request common attributes
+	// copied to the ingested_bytes metric. The receiver-controlled type
+	// attribute is always added separately.
+	IngestionMetricAttributes []string `mapstructure:"ingestion_metric_attributes"`
 	// FlushItems is the maximum number of decoded records a streaming
 	// decoder holds before handing a batch downstream.
 	//
@@ -215,6 +222,19 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("%w: %q", errDuplicateCompressionAlgo, a)
 		}
 		seen[a] = struct{}{}
+	}
+	seenIngestionMetricAttributes := make(map[string]struct{}, len(c.IngestionMetricAttributes))
+	for _, name := range c.IngestionMetricAttributes {
+		if name == "" {
+			return errEmptyIngestionMetricAttribute
+		}
+		if name == "type" {
+			return errReservedIngestionMetricAttr
+		}
+		if _, dup := seenIngestionMetricAttributes[name]; dup {
+			return fmt.Errorf("%w: %q", errDuplicateIngestionMetricAttr, name)
+		}
+		seenIngestionMetricAttributes[name] = struct{}{}
 	}
 	if err := c.FileTracking.Validate(); err != nil {
 		return err

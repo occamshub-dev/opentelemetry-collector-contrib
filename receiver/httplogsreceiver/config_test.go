@@ -93,6 +93,22 @@ func TestLoadConfigFileTracking(t *testing.T) {
 	}, config.FileTracking)
 }
 
+func TestLoadConfigIngestionMetricAttributes(t *testing.T) {
+	cm, err := confmaptest.LoadConf(filepath.Join("testdata", "ingestion_metric_attributes_config.yaml"))
+	require.NoError(t, err)
+
+	factory := NewFactory()
+	cfg := factory.CreateDefaultConfig()
+
+	sub, err := cm.Sub(component.NewIDWithName(metadata.Type, "").String())
+	require.NoError(t, err)
+	require.NoError(t, sub.Unmarshal(cfg))
+	require.NoError(t, xconfmap.Validate(cfg))
+
+	config := cfg.(*Config)
+	require.Equal(t, []string{"service.name", "file.path"}, config.IngestionMetricAttributes)
+}
+
 func TestLoadConfigFileTrackingInvalid(t *testing.T) {
 	cm, err := confmaptest.LoadConf(filepath.Join("testdata", "invalid_file_tracking_config.yaml"))
 	require.NoError(t, err)
@@ -147,6 +163,40 @@ func TestValidateMaxConcurrentRequests(t *testing.T) {
 	cfg := createDefaultConfig().(*Config)
 	cfg.MaxConcurrentRequests = -1
 	require.ErrorIs(t, cfg.Validate(), errMaxConcurrentRequestsNegative)
+}
+
+func TestValidateIngestionMetricAttributes(t *testing.T) {
+	testCases := map[string]struct {
+		attributes []string
+		wantErr    error
+	}{
+		"Valid": {
+			attributes: []string{"service.name", "file.path"},
+		},
+		"EmptyName": {
+			attributes: []string{""},
+			wantErr:    errEmptyIngestionMetricAttribute,
+		},
+		"Duplicate": {
+			attributes: []string{"service.name", "service.name"},
+			wantErr:    errDuplicateIngestionMetricAttr,
+		},
+		"ReservedType": {
+			attributes: []string{"type"},
+			wantErr:    errReservedIngestionMetricAttr,
+		},
+	}
+	for name, testCase := range testCases {
+		t.Run(name, func(t *testing.T) {
+			cfg := createDefaultConfig().(*Config)
+			cfg.IngestionMetricAttributes = testCase.attributes
+			if testCase.wantErr == nil {
+				require.NoError(t, cfg.Validate())
+				return
+			}
+			require.ErrorIs(t, cfg.Validate(), testCase.wantErr)
+		})
+	}
 }
 
 func TestLoadConfigInvalid(t *testing.T) {

@@ -26,6 +26,7 @@ func TestSetupTelemetry(t *testing.T) {
 	tb.HttplogsReceiverFiletrackingResumedFilesTotal.Add(context.Background(), 1)
 	tb.HttplogsReceiverFiletrackingSkippedLinesTotal.Add(context.Background(), 1)
 	tb.HttplogsReceiverFiletrackingTrackedFiles.Record(context.Background(), 1)
+	tb.HttplogsReceiverIngestedBytes.Add(context.Background(), 1)
 	tb.HttplogsReceiverLogsExportsTotal.Add(context.Background(), 1)
 	tb.HttplogsReceiverLogsFreshness.Record(context.Background(), 1)
 	tb.HttplogsReceiverLogsLinesReadTotal.Add(context.Background(), 1)
@@ -51,6 +52,9 @@ func TestSetupTelemetry(t *testing.T) {
 		[]metricdata.DataPoint[int64]{{Value: 1}},
 		metricdatatest.IgnoreTimestamp())
 	AssertEqualHttplogsReceiverFiletrackingTrackedFiles(t, testTel,
+		[]metricdata.DataPoint[int64]{{Value: 1}},
+		metricdatatest.IgnoreTimestamp())
+	AssertEqualHttplogsReceiverIngestedBytes(t, testTel,
 		[]metricdata.DataPoint[int64]{{Value: 1}},
 		metricdatatest.IgnoreTimestamp())
 	AssertEqualHttplogsReceiverLogsExportsTotal(t, testTel,

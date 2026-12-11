@@ -55,7 +55,7 @@ func newMetricsReceiver(
 		settings: set,
 		consumer: nextConsumer,
 	}
-	return newHttpLogsReceiver(set, config, c)
+	return newHttpLogsReceiver(set, config, c, signalTypeMetric)
 }
 
 func (c *metricsConsumer) Start(ctx context.Context, host component.Host) error {
@@ -219,6 +219,9 @@ func (c *metricsConsumer) consumeWholeBody(
 	metrics, err := c.unmarshaler.UnmarshalMetrics(raw)
 	if err != nil {
 		return http.StatusBadRequest, err
+	}
+	if outcome := requestOutcomeFromContext(ctx); outcome != nil {
+		outcome.ingestedBytes = int64(len(raw))
 	}
 	var checkpoint int64
 	if session != nil {
