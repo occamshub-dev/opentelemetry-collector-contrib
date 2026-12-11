@@ -5,6 +5,7 @@ package httplogsreceiver
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -22,6 +23,7 @@ import (
 	"go.opentelemetry.io/collector/component/componenttest"
 	"go.opentelemetry.io/collector/config/confighttp"
 	"go.opentelemetry.io/collector/config/confignet"
+	"go.opentelemetry.io/collector/consumer/consumertest"
 	"go.opentelemetry.io/collector/pdata/plog"
 	"go.opentelemetry.io/collector/pdata/pmetric"
 	"go.opentelemetry.io/collector/receiver/receivertest"
@@ -32,6 +34,7 @@ import (
 	"github.com/open-telemetry/opentelemetry-collector-contrib/extension/encoding"
 	"github.com/open-telemetry/opentelemetry-collector-contrib/receiver/httplogsreceiver/internal/metadata"
 	"github.com/open-telemetry/opentelemetry-collector-contrib/receiver/httplogsreceiver/internal/metadatatest"
+	"github.com/open-telemetry/opentelemetry-collector-contrib/receiver/httplogsreceiver/internal/unmarshaler/cwlog"
 )
 
 const (
@@ -516,6 +519,139 @@ func TestRequestTelemetry(t *testing.T) {
 	require.NoError(t, r.Shutdown(context.Background()))
 }
 
+func TestIngestedBytesTelemetry(t *testing.T) {
+	tt := newTestTelemetry(t)
+	set := metadatatest.NewSettings(tt)
+	telemetry, err := metadata.NewTelemetryBuilder(set.TelemetrySettings)
+	require.NoError(t, err)
+	r := &httpLogsReceiver{
+		settings: set,
+		config: &Config{
+			AccessKey:                 testHttpAccessKey,
+			IngestionMetricAttributes: []string{"file.path", "service.name"},
+		},
+		consumer: httpLogsConsumerFunc(func(_ context.Context, body io.Reader, _ map[string]string) (int, error) {
+			_, err := io.Copy(io.Discard, body)
+			return http.StatusOK, err
+		}),
+		telemetry: telemetry,
+	}
+
+	plain := newTestRequest([]byte("hello world"))
+	plain.Header.Set(headerHttpCommonAttributes, `{"file.path":"/var/log/app.log","environment":"prod","type":"request-attribute"}`)
+	plain.Header.Set(headerHttpAppName, "my-app")
+	plainResponse := httptest.NewRecorder()
+	r.ServeHTTP(plainResponse, plain)
+	require.Equal(t, http.StatusOK, plainResponse.Code)
+
+	var gzipped bytes.Buffer
+	gw := gzip.NewWriter(&gzipped)
+	_, err = gw.Write([]byte("compressed payload"))
+	require.NoError(t, err)
+	require.NoError(t, gw.Close())
+	compressed := newTestRequest(gzipped.Bytes())
+	compressed.Header.Set(headerContentEncoding, "gzip")
+	compressedResponse := httptest.NewRecorder()
+	r.ServeHTTP(compressedResponse, compressed)
+	require.Equal(t, http.StatusOK, compressedResponse.Code)
+
+	metadatatest.AssertEqualHttplogsReceiverIngestedBytes(t, tt, []metricdata.DataPoint[int64]{
+		{
+			Attributes: attribute.NewSet(
+				attribute.String("file.path", "/var/log/app.log"),
+				attribute.String("service.name", "my-app"),
+				attribute.String("type", signalTypeLog),
+			),
+			Value: 11,
+		},
+		{
+			Attributes: attribute.NewSet(attribute.String("type", signalTypeLog)),
+			Value:      18,
+		},
+	}, metricdatatest.IgnoreTimestamp())
+	require.NoError(t, r.Shutdown(context.Background()))
+}
+
+func TestHTTPReceiverSignalType(t *testing.T) {
+	logsReceiver := testHttpReceiver(&Config{}, httpLogsConsumerFunc(func(context.Context, io.Reader, map[string]string) (int, error) {
+		return http.StatusOK, nil
+	}))
+	require.Equal(t, signalTypeLog, logsReceiver.signalType)
+	require.NoError(t, logsReceiver.Shutdown(context.Background()))
+
+	metricsReceiver := testHttpReceiver(&Config{}, &metricsConsumer{}, signalTypeMetric)
+	require.Equal(t, signalTypeMetric, metricsReceiver.signalType)
+	require.NoError(t, metricsReceiver.Shutdown(context.Background()))
+}
+
+// TestIngestedBytesTelemetryPayloadCompression verifies that the metric
+// reports the uncompressed payload size when the payload itself is
+// compressed (e.g. CloudWatch Logs subscriptions carry gzip bodies without a
+// Content-Encoding header). The size is reported by the unmarshaler, which
+// performs the decompression.
+func TestIngestedBytesTelemetryPayloadCompression(t *testing.T) {
+	tt := newTestTelemetry(t)
+	set := metadatatest.NewSettings(tt)
+	telemetry, err := metadata.NewTelemetryBuilder(set.TelemetrySettings)
+	require.NoError(t, err)
+
+	payload := []byte(`{"messageType":"DATA_MESSAGE","owner":"123456789012","logGroup":"test-group","logStream":"test-stream","logEvents":[{"id":"1","timestamp":1700000000000,"message":"hello"}]}`)
+	var gzipped bytes.Buffer
+	gw := gzip.NewWriter(&gzipped)
+	_, err = gw.Write(payload)
+	require.NoError(t, err)
+	require.NoError(t, gw.Close())
+
+	lc := &logsConsumer{
+		config:      &Config{},
+		settings:    set,
+		consumer:    consumertest.NewNop(),
+		unmarshaler: cwlog.NewUnmarshaler(set.Logger, set.BuildInfo),
+		telemetry:   telemetry,
+	}
+	r := &httpLogsReceiver{
+		settings: set,
+		config: &Config{
+			AccessKey:                 testHttpAccessKey,
+			IngestionMetricAttributes: []string{"file.path"},
+		},
+		consumer:  lc,
+		telemetry: telemetry,
+	}
+
+	request := newTestRequest(gzipped.Bytes())
+	request.Header.Set(headerHttpCommonAttributes, `{"file.path":"/var/log/cw.log"}`)
+	response := httptest.NewRecorder()
+	r.ServeHTTP(response, request)
+	require.Equal(t, http.StatusOK, response.Code)
+
+	invalidPayload := []byte("not a CloudWatch log")
+	var invalidGzipped bytes.Buffer
+	gw = gzip.NewWriter(&invalidGzipped)
+	_, err = gw.Write(invalidPayload)
+	require.NoError(t, err)
+	require.NoError(t, gw.Close())
+	invalidRequest := newTestRequest(invalidGzipped.Bytes())
+	invalidResponse := httptest.NewRecorder()
+	r.ServeHTTP(invalidResponse, invalidRequest)
+	require.Equal(t, http.StatusBadRequest, invalidResponse.Code)
+
+	metadatatest.AssertEqualHttplogsReceiverIngestedBytes(t, tt, []metricdata.DataPoint[int64]{
+		{
+			Attributes: attribute.NewSet(
+				attribute.String("file.path", "/var/log/cw.log"),
+				attribute.String("type", signalTypeLog),
+			),
+			Value: int64(len(payload)),
+		},
+		{
+			Attributes: attribute.NewSet(attribute.String("type", signalTypeLog)),
+			Value:      int64(len(invalidPayload)),
+		},
+	}, metricdatatest.IgnoreTimestamp())
+	require.NoError(t, r.Shutdown(context.Background()))
+}
+
 func TestGetCommonAttributes(t *testing.T) {
 	testCases := map[string]struct {
 		headers map[string]string
@@ -586,8 +722,12 @@ func TestGetCommonAttributes(t *testing.T) {
 // testHttpReceiver is a convenience function for creating a test
 // httpLogsReceiver. It uses the same wiring (slots, telemetry) as the
 // production constructors.
-func testHttpReceiver(config *Config, consumer httpLogsConsumer) *httpLogsReceiver {
-	r, err := newHttpLogsReceiver(receivertest.NewNopSettings(metadata.Type), config, consumer)
+func testHttpReceiver(config *Config, consumer httpLogsConsumer, signalTypes ...string) *httpLogsReceiver {
+	signalType := signalTypeLog
+	if len(signalTypes) > 0 {
+		signalType = signalTypes[0]
+	}
+	r, err := newHttpLogsReceiver(receivertest.NewNopSettings(metadata.Type), config, consumer, signalType)
 	if err != nil {
 		panic(err)
 	}

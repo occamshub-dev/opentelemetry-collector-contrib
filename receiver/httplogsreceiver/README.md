@@ -128,6 +128,25 @@ In addition to the standard HTTP headers, the receiver reads the following per-r
   resource attribute (via the common attributes). If the request also sets `service.name` in
   the `X-Common-Attributes` header, that value takes precedence.
 
+### ingestion_metric_attributes:
+
+An optional allow-list of keys from the request's common attributes to add to the
+`otelcol_httplogs_receiver.ingested_bytes` metric. It defaults to empty, so only the receiver-
+controlled `type` attribute is emitted unless keys are configured. `type` is reserved and cannot
+be configured.
+
+```yaml
+receivers:
+  httplogs:
+    ingestion_metric_attributes:
+      - service.name
+      - environment
+      - file.path
+```
+
+Only configured keys present in `X-Common-Attributes` (including `service.name` derived from
+`X-App-Name`) are added. Keep this list small and avoid high-cardinality values such as request IDs.
+
 ## File tracking
 
 By default the receiver has no memory across requests: if a delivered file is resent, it is

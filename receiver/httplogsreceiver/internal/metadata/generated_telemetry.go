@@ -33,6 +33,7 @@ type TelemetryBuilder struct {
 	HttplogsReceiverFiletrackingResumedFilesTotal           metric.Int64Counter
 	HttplogsReceiverFiletrackingSkippedLinesTotal           metric.Int64Counter
 	HttplogsReceiverFiletrackingTrackedFiles                metric.Int64Gauge
+	HttplogsReceiverIngestedBytes                           metric.Int64Counter
 	HttplogsReceiverLogsExportsTotal                        metric.Int64Counter
 	HttplogsReceiverLogsFreshness                           metric.Float64Gauge
 	HttplogsReceiverLogsLinesReadTotal                      metric.Int64Counter
@@ -110,6 +111,12 @@ func NewTelemetryBuilder(settings component.TelemetrySettings, options ...Teleme
 		"otelcol_httplogs_receiver.filetracking.tracked_files",
 		metric.WithDescription("The number of files currently tracked by the in-memory checkpoint store. [Development]"),
 		metric.WithUnit("1"),
+	)
+	errs = errors.Join(errs, err)
+	builder.HttplogsReceiverIngestedBytes, err = builder.meter.Int64Counter(
+		"otelcol_httplogs_receiver.ingested_bytes",
+		metric.WithDescription("The total number of uncompressed bytes read from HTTP request bodies. [Development]"),
+		metric.WithUnit("By"),
 	)
 	errs = errors.Join(errs, err)
 	builder.HttplogsReceiverLogsExportsTotal, err = builder.meter.Int64Counter(

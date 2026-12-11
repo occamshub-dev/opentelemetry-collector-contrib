@@ -93,6 +93,35 @@ func TestUnmarshal(t *testing.T) {
 	}
 }
 
+// TestUnmarshalLogsWithSize verifies that the unmarshaler reports the
+// uncompressed size of the record it decoded.
+func TestUnmarshalLogsWithSize(t *testing.T) {
+	unmarshaler := NewUnmarshaler(zap.NewNop(), component.NewDefaultBuildInfo())
+	record, err := os.ReadFile(filepath.Join(".", "testdata", "single_record"))
+	require.NoError(t, err)
+
+	compressedRecord, err := gzipData(record)
+	require.NoError(t, err)
+
+	got, size, err := unmarshaler.UnmarshalLogsWithSize(compressedRecord)
+	require.NoError(t, err)
+	require.Equal(t, 1, got.ResourceLogs().Len())
+	require.Equal(t, int64(len(record)), size)
+}
+
+func TestUnmarshalLogsWithSizeOnInvalidRecord(t *testing.T) {
+	unmarshaler := NewUnmarshaler(zap.NewNop(), component.NewDefaultBuildInfo())
+	record, err := os.ReadFile(filepath.Join(".", "testdata", "invalid_records"))
+	require.NoError(t, err)
+
+	compressedRecord, err := gzipData(record)
+	require.NoError(t, err)
+
+	_, size, err := unmarshaler.UnmarshalLogsWithSize(compressedRecord)
+	require.Error(t, err)
+	require.Equal(t, int64(len(record)), size)
+}
+
 func TestLogTimestamp(t *testing.T) {
 	unmarshaler := NewUnmarshaler(zap.NewNop(), component.NewDefaultBuildInfo())
 	record, err := os.ReadFile(filepath.Join(".", "testdata", "single_record"))

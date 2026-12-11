@@ -96,6 +96,22 @@ Only produced when file_tracking.enabled is true and no storage extension is con
 | ---- | ----------- | ---------- | --------- |
 | 1 | Gauge | Int | Development |
 
+### otelcol_httplogs_receiver.ingested_bytes
+
+The total number of uncompressed bytes read from HTTP request bodies.
+
+Measured after content-encoding decompression. When the unmarshaler decompresses the payload itself (for example, CloudWatch Logs subscriptions carry gzip bodies without a Content-Encoding header) and reports the uncompressed size, that size is used instead. Requests rejected before their body is read are not counted. The metric always includes a type attribute identifying the log or metric signal. Request common attributes are included only when their keys are listed in ingestion_metric_attributes.
+
+| Unit | Metric Type | Value Type | Monotonic | Stability |
+| ---- | ----------- | ---------- | --------- | --------- |
+| By | Sum | Int | true | Development |
+
+#### Attributes
+
+| Name | Description | Values | Semantic Convention |
+| ---- | ----------- | ------ | ------------------- |
+| type | The signal type handled by the receiver. | Str: ``log``, ``metric`` | - |
+
 ### otelcol_httplogs_receiver.logs.exports_total
 
 The total number of decoded log records handed to the downstream consumer, by export outcome.

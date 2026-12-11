@@ -46,6 +46,10 @@ attributes:
     description: The concurrency strategy that rejected the request.
     type: string
     enum: [fast_fail]
+  type:
+    description: The signal type handled by the receiver.
+    type: string
+    enum: [log, metric]
 
 telemetry:
   metrics:
@@ -113,6 +117,16 @@ telemetry:
       unit: "1"
       gauge:
         value_type: int
+    httplogs_receiver.ingested_bytes:
+      enabled: true
+      description: The total number of uncompressed bytes read from HTTP request bodies.
+      extended_documentation: Measured after content-encoding decompression. When the unmarshaler decompresses the payload itself (for example, CloudWatch Logs subscriptions carry gzip bodies without a Content-Encoding header) and reports the uncompressed size, that size is used instead. Requests rejected before their body is read are not counted. The metric always includes a type attribute identifying the log or metric signal. Request common attributes are included only when their keys are listed in ingestion_metric_attributes.
+      stability: development
+      unit: "By"
+      sum:
+        value_type: int
+        monotonic: true
+      attributes: [type]
     httplogs_receiver.logs.exports_total:
       enabled: true
       description: The total number of decoded log records handed to the downstream consumer, by export outcome.
