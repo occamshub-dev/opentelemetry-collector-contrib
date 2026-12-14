@@ -432,7 +432,8 @@ func fingerprintDataPoints(m pmetric.Metric) string {
 	doublePoint := func(dp interface {
 		Attributes() pcommon.Map
 		DoubleValue() float64
-	}) {
+	},
+	) {
 		sb.WriteString("|dp:")
 		sb.WriteString(sortedAttrs(dp.Attributes()))
 		sb.WriteByte('=')

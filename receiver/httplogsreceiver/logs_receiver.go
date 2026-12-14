@@ -29,6 +29,13 @@ import (
 
 const defaultLogsEncoding = cwlog.TypeStr
 
+// sizedLogsUnmarshaler is implemented by unmarshalers that can report the
+// uncompressed size of the payload they unmarshaled, so the receiver can
+// record the raw ingestion size without decompressing the payload itself.
+type sizedLogsUnmarshaler interface {
+	UnmarshalLogsWithSize([]byte) (plog.Logs, int64, error)
+}
+
 // logsConsumer implements the httpLogsConsumer
 // to use a logs consumer and unmarshaler.
 type logsConsumer struct {
@@ -62,7 +69,7 @@ func newLogsReceiver(
 		settings: set,
 		consumer: nextConsumer,
 	}
-	return newHttpLogsReceiver(set, config, c)
+	return newHttpLogsReceiver(set, config, c, signalTypeLog)
 }
 
 // Start sets the consumer's log unmarshaler to either a built-in
@@ -197,7 +204,19 @@ func (c *logsConsumer) consumeWholeBody(
 		session.delivered(ctx)
 		return http.StatusOK, nil
 	}
-	logs, err := c.unmarshaler.UnmarshalLogs(raw)
+	var logs plog.Logs
+	size := int64(len(raw))
+	if sized, ok := c.unmarshaler.(sizedLogsUnmarshaler); ok {
+		logs, size, err = sized.UnmarshalLogsWithSize(raw)
+	} else {
+		logs, err = c.unmarshaler.UnmarshalLogs(raw)
+	}
+	// The built-in CloudWatch unmarshaler decompresses the body itself. Set
+	// the size before checking the decode error so malformed payloads still
+	// report the number of uncompressed bytes that were read.
+	if outcome := requestOutcomeFromContext(ctx); outcome != nil {
+		outcome.ingestedBytes = size
+	}
 	if err != nil {
 		c.recordUnparseable()
 		return http.StatusBadRequest, err
